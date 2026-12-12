@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Lietuvos Radijas">
+  <rect width="32" height="32" rx="8" fill="#1C1C1E"/>
+  <circle cx="11" cy="21" r="3.25" fill="#007AFF"/>
+  <path d="M16.15 16.7c2.15 1.55 2.15 6.95 0 8.5" fill="none" stroke="#FFFFFF" stroke-width="2.25" stroke-linecap="round"/>
+  <path d="M20.35 13.05c3.55 2.55 3.55 12.35 0 14.9" fill="none" stroke="#FF9500" stroke-width="2.25" stroke-linecap="round"/>
+</svg>
