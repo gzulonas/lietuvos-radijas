@@ -5,7 +5,6 @@ import { STATIONS, isHls, playbackUrl, stationMark, type Station } from "./stati
 const FAV_KEY = "lr-favs";
 const CUSTOM_KEY = "lr-custom";
 const VOL_KEY = "lr-volume";
-const ONLY_KEY = "lr-fav-only";
 
 function readJson<T>(key: string, fallback: T): T {
   if (typeof window === "undefined") return fallback;
@@ -30,11 +29,10 @@ export function RadioApp() {
   const [favs, setFavs] = useState<string[]>([]);
   const [custom, setCustom] = useState<Station[]>([]);
   const [volume, setVolume] = useState(1);
-  const [favOnly, setFavOnly] = useState(false);
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [sheet, setSheet] = useState<"add" | "settings" | null>(null);
+  const [sheet, setSheet] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [draftUrl, setDraftUrl] = useState("");
   const [draftError, setDraftError] = useState("");
@@ -44,7 +42,6 @@ export function RadioApp() {
     setFavs(readJson<string[]>(FAV_KEY, []));
     setCustom(readJson<Station[]>(CUSTOM_KEY, []));
     setVolume(readJson<number>(VOL_KEY, 1));
-    setFavOnly(readJson<boolean>(ONLY_KEY, false));
     setReady(true);
   }, []);
 
@@ -64,36 +61,101 @@ export function RadioApp() {
     if (audioRef.current) audioRef.current.volume = volume;
   }, [volume, ready]);
 
-  useEffect(() => {
-    if (!ready) return;
-    localStorage.setItem(ONLY_KEY, JSON.stringify(favOnly));
-  }, [favOnly, ready]);
-
   const all = useMemo(() => [...STATIONS, ...custom], [custom]);
   const current = all.find((s) => s.id === currentId) ?? null;
+  const allRef = useRef(all);
+  const currentIdRef = useRef(currentId);
+  const playRef = useRef<(station: Station, force?: boolean) => Promise<void>>(async () => {});
+  allRef.current = all;
+  currentIdRef.current = currentId;
 
   const visible = useMemo(() => {
     const q = query.trim().toLocaleLowerCase("lt");
     return all
-      .filter((s) => (favOnly ? favs.includes(s.id) : true))
       .filter((s) => {
         if (!q) return true;
         const hay = `${s.name} ${s.genres.join(" ")} ${s.city ?? ""}`.toLocaleLowerCase("lt");
         return hay.includes(q);
       })
       .sort((a, b) => Number(favs.includes(b.id)) - Number(favs.includes(a.id)));
-  }, [all, favOnly, favs, query]);
+  }, [all, favs, query]);
 
   function stopHls() {
     hlsRef.current?.destroy();
     hlsRef.current = null;
   }
 
-  async function playStation(station: Station) {
+  function armSession() {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const session = navigator.mediaSession;
+    const bind = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try {
+        session.setActionHandler(action, handler);
+      } catch {
+        /* this browser does not support the action */
+      }
+    };
+    bind("play", () => {
+      const audio = audioRef.current;
+      const id = currentIdRef.current;
+      if (audio && id && audio.src && audio.paused) {
+        void audio.play();
+        return;
+      }
+      const station = allRef.current.find((s) => s.id === id) ?? allRef.current[0];
+      if (station) void playRef.current(station, true);
+    });
+    bind("pause", () => audioRef.current?.pause());
+    bind("previoustrack", () => shiftStation(-1));
+    bind("nexttrack", () => shiftStation(1));
+    bind("seekbackward", null);
+    bind("seekforward", null);
+    bind("seekto", null);
+  }
+
+  function publishSession(station: Station, state: "playing" | "paused") {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const mark = stationMark(station.name);
+    const color = station.color.replace("#", "");
+    const src = `${location.origin}/api/art?m=${encodeURIComponent(mark)}&c=${encodeURIComponent(color)}`;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: station.name,
+      artist: metaLine(station) || "Lietuvos Radijas",
+      album: "Lietuvos Radijas",
+      artwork: [
+        { src, sizes: "96x96", type: "image/png" },
+        { src, sizes: "256x256", type: "image/png" },
+        { src, sizes: "512x512", type: "image/png" },
+      ],
+    });
+    navigator.mediaSession.playbackState = state;
+    document.title = station.name;
+    if (audioRef.current) audioRef.current.title = station.name;
+    try {
+      navigator.mediaSession.setPositionState();
+    } catch {
+      /* live audio has no scrubber */
+    }
+    armSession();
+  }
+
+  function shiftStation(dir: 1 | -1) {
+    const list = allRef.current;
+    if (!list.length) return;
+    const idx = list.findIndex((s) => s.id === currentIdRef.current);
+    const next = list[(idx < 0 ? 0 : idx + dir + list.length) % list.length];
+    void playRef.current(next, true);
+  }
+
+  useEffect(() => {
+    armSession();
+  }, []);
+
+  async function playStation(station: Station, force = false) {
     const audio = audioRef.current;
     if (!audio) return;
     setProblem(null);
-    if (currentId === station.id && playing) {
+    if (!force && currentId === station.id && playing) {
       audio.pause();
       setPlaying(false);
       return;
@@ -101,6 +163,7 @@ export function RadioApp() {
     setCurrentId(station.id);
     stopHls();
     audio.volume = volume;
+    publishSession(station, "playing");
     const src = playbackUrl(station.stream);
     try {
       if (isHls(station) && Hls.isSupported()) {
@@ -132,6 +195,7 @@ export function RadioApp() {
       setProblem("Can't reach this stream");
     }
   }
+  playRef.current = playStation;
 
   function toggleFav(id: string) {
     setFavs((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -168,7 +232,7 @@ export function RadioApp() {
     setDraftName("");
     setDraftUrl("");
     setDraftError("");
-    setSheet(null);
+    setSheet(false);
   }
 
   return (
@@ -188,7 +252,7 @@ export function RadioApp() {
 
       <main>
         {visible.length === 0 ? (
-          <p className="empty">{favOnly ? "No starred stations yet." : "No stations match."}</p>
+          <p className="empty">No stations match.</p>
         ) : (
           visible.map((station) => {
             const on = currentId === station.id && playing;
@@ -236,13 +300,10 @@ export function RadioApp() {
           id="add-station"
           onClick={() => {
             setDraftError("");
-            setSheet("add");
+            setSheet(true);
           }}
         >
           + Add new station
-        </button>
-        <button type="button" className="action-btn" id="settings" onClick={() => setSheet("settings")}>
-          ⚙ Settings
         </button>
       </div>
 
@@ -276,8 +337,14 @@ export function RadioApp() {
           id="audio"
           ref={audioRef}
           preload="none"
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
+          onPlay={() => {
+            setPlaying(true);
+            if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
+          }}
+          onPause={() => {
+            setPlaying(false);
+            if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
+          }}
           onError={() => {
             setPlaying(false);
             setProblem("Can't reach this stream");
@@ -286,81 +353,37 @@ export function RadioApp() {
       </div>
 
       {sheet ? (
-        <div className="sheet-back" onClick={() => setSheet(null)}>
-          <div
-            className="sheet"
-            role="dialog"
-            aria-modal="true"
-            aria-label={sheet === "add" ? "Add station" : "Settings"}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {sheet === "add" ? (
-              <>
-                <h2>Add a station</h2>
-                {draftError ? <p className="sheet-error">{draftError}</p> : null}
-                <label>
-                  Name
-                  <input
-                    type="text"
-                    value={draftName}
-                    onChange={(e) => setDraftName(e.target.value)}
-                    placeholder="My station"
-                    autoFocus
-                  />
-                </label>
-                <label>
-                  Stream address
-                  <input
-                    type="url"
-                    value={draftUrl}
-                    onChange={(e) => setDraftUrl(e.target.value)}
-                    placeholder="https://…"
-                  />
-                </label>
-                <div className="sheet-actions">
-                  <button type="button" className="action-btn" onClick={() => setSheet(null)}>
-                    Cancel
-                  </button>
-                  <button type="button" className="action-btn primary" onClick={addStation}>
-                    Save
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <h2>Settings</h2>
-                <label className="row-check">
-                  Favorites only
-                  <input type="checkbox" checked={favOnly} onChange={(e) => setFavOnly(e.target.checked)} />
-                </label>
-                <label>
-                  Volume
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    value={volume}
-                    onChange={(e) => setVolume(Number(e.target.value))}
-                  />
-                </label>
-                <div className="sheet-actions">
-                  <button
-                    type="button"
-                    className="action-btn"
-                    onClick={() => {
-                      setCustom([]);
-                      setSheet(null);
-                    }}
-                  >
-                    Remove added stations
-                  </button>
-                  <button type="button" className="action-btn primary" onClick={() => setSheet(null)}>
-                    Done
-                  </button>
-                </div>
-              </>
-            )}
+        <div className="sheet-back" onClick={() => setSheet(false)}>
+          <div className="sheet" role="dialog" aria-modal="true" aria-label="Add station" onClick={(e) => e.stopPropagation()}>
+            <h2>Add a station</h2>
+            {draftError ? <p className="sheet-error">{draftError}</p> : null}
+            <label>
+              Name
+              <input
+                type="text"
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                placeholder="My station"
+                autoFocus
+              />
+            </label>
+            <label>
+              Stream address
+              <input
+                type="url"
+                value={draftUrl}
+                onChange={(e) => setDraftUrl(e.target.value)}
+                placeholder="https://…"
+              />
+            </label>
+            <div className="sheet-actions">
+              <button type="button" className="action-btn" onClick={() => setSheet(false)}>
+                Cancel
+              </button>
+              <button type="button" className="action-btn primary" onClick={addStation}>
+                Save
+              </button>
+            </div>
           </div>
         </div>
       ) : null}
