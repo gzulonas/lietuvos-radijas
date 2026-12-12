@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ApiArtRouteImport } from './routes/api/art'
+import { Route as ApiNowRouteImport } from './routes/api/now'
 import { Route as ApiStreamRouteImport } from './routes/api/stream'
 
 const IndexRoute = IndexRouteImport.update({
@@ -23,6 +24,11 @@ const ApiArtRoute = ApiArtRouteImport.update({
   path: '/api/art',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiNowRoute = ApiNowRouteImport.update({
+  id: '/api/now',
+  path: '/api/now',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiStreamRoute = ApiStreamRouteImport.update({
   id: '/api/stream',
   path: '/api/stream',
@@ -32,30 +38,34 @@ const ApiStreamRoute = ApiStreamRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/api/art': typeof ApiArtRoute
+  '/api/now': typeof ApiNowRoute
   '/api/stream': typeof ApiStreamRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/api/art': typeof ApiArtRoute
+  '/api/now': typeof ApiNowRoute
   '/api/stream': typeof ApiStreamRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/api/art': typeof ApiArtRoute
+  '/api/now': typeof ApiNowRoute
   '/api/stream': typeof ApiStreamRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/api/art' | '/api/stream'
+  fullPaths: '/' | '/api/art' | '/api/now' | '/api/stream'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/api/art' | '/api/stream'
-  id: '__root__' | '/' | '/api/art' | '/api/stream'
+  to: '/' | '/api/art' | '/api/now' | '/api/stream'
+  id: '__root__' | '/' | '/api/art' | '/api/now' | '/api/stream'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ApiArtRoute: typeof ApiArtRoute
+  ApiNowRoute: typeof ApiNowRoute
   ApiStreamRoute: typeof ApiStreamRoute
 }
 
@@ -75,6 +85,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiArtRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/now': {
+      id: '/api/now'
+      path: '/api/now'
+      fullPath: '/api/now'
+      preLoaderRoute: typeof ApiNowRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/stream': {
       id: '/api/stream'
       path: '/api/stream'
@@ -88,6 +105,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ApiArtRoute: ApiArtRoute,
+  ApiNowRoute: ApiNowRoute,
   ApiStreamRoute: ApiStreamRoute,
 }
 export const routeTree = rootRouteImport

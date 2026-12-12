@@ -12,7 +12,11 @@ export const Route = createFileRoute("/api/art")({
         return new Response(new Uint8Array(png), {
           headers: {
             "content-type": "image/png",
+            "content-length": String(png.length),
             "cache-control": "public, max-age=86400",
+            "access-control-allow-origin": "*",
+            "cross-origin-resource-policy": "cross-origin",
+            "x-content-type-options": "nosniff",
           },
         });
       },

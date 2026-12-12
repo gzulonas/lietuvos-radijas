@@ -16,6 +16,16 @@ function readJson<T>(key: string, fallback: T): T {
   }
 }
 
+function artPath(station: Station): string {
+  const mark = stationMark(station.name);
+  const color = station.color.replace("#", "");
+  return `/api/art?m=${encodeURIComponent(mark)}&c=${encodeURIComponent(color)}`;
+}
+
+function artAbsolute(station: Station): string {
+  return new URL(artPath(station), location.origin).href;
+}
+
 function metaLine(station: Station): string {
   const bits = [...station.genres];
   if (station.city) bits.push(station.city);
@@ -25,6 +35,10 @@ function metaLine(station: Station): string {
 export function RadioApp() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const userPauseRef = useRef(false);
+  const resumeTimer = useRef<number | null>(null);
+  const dropsRef = useRef(0);
+  const teletextRef = useRef("");
   const [query, setQuery] = useState("");
   const [favs, setFavs] = useState<string[]>([]);
   const [custom, setCustom] = useState<Station[]>([]);
@@ -32,6 +46,7 @@ export function RadioApp() {
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [teletext, setTeletext] = useState("");
   const [sheet, setSheet] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [draftUrl, setDraftUrl] = useState("");
@@ -105,7 +120,10 @@ export function RadioApp() {
       const station = allRef.current.find((s) => s.id === id) ?? allRef.current[0];
       if (station) void playRef.current(station, true);
     });
-    bind("pause", () => audioRef.current?.pause());
+    bind("pause", () => {
+      userPauseRef.current = true;
+      audioRef.current?.pause();
+    });
     bind("previoustrack", () => shiftStation(-1));
     bind("nexttrack", () => shiftStation(1));
     bind("seekbackward", null);
@@ -113,29 +131,20 @@ export function RadioApp() {
     bind("seekto", null);
   }
 
-  function publishSession(station: Station, state: "playing" | "paused") {
+  function publishSession(station: Station, state: "playing" | "paused", title = teletextRef.current) {
     if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
-    const mark = stationMark(station.name);
-    const color = station.color.replace("#", "");
-    const src = `${location.origin}/api/art?m=${encodeURIComponent(mark)}&c=${encodeURIComponent(color)}`;
+    const song = title.trim();
+    const artwork = artAbsolute(station);
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: station.name,
-      artist: metaLine(station) || "Lietuvos Radijas",
-      album: "Lietuvos Radijas",
-      artwork: [
-        { src, sizes: "96x96", type: "image/png" },
-        { src, sizes: "256x256", type: "image/png" },
-        { src, sizes: "512x512", type: "image/png" },
-      ],
+      title: song || station.name,
+      artist: station.name,
+      album: metaLine(station) || "Lietuvos Radijas",
+      artwork: [{ src: artwork, sizes: "512x512", type: "image/png" }],
     });
     navigator.mediaSession.playbackState = state;
-    document.title = station.name;
-    if (audioRef.current) audioRef.current.title = station.name;
-    try {
-      navigator.mediaSession.setPositionState();
-    } catch {
-      /* live audio has no scrubber */
-    }
+    document.title = song ? `${song} — ${station.name}` : station.name;
+    const media = audioRef.current;
+    if (media) media.title = song || station.name;
     armSession();
   }
 
@@ -148,6 +157,8 @@ export function RadioApp() {
   }
 
   useEffect(() => {
+    const nav = navigator as Navigator & { audioSession?: { type: string } };
+    if (nav.audioSession) nav.audioSession.type = "playback";
     armSession();
   }, []);
 
@@ -156,9 +167,15 @@ export function RadioApp() {
     if (!audio) return;
     setProblem(null);
     if (!force && currentId === station.id && playing) {
+      userPauseRef.current = true;
       audio.pause();
       setPlaying(false);
       return;
+    }
+    userPauseRef.current = false;
+    if (currentId !== station.id) {
+      teletextRef.current = "";
+      setTeletext("");
     }
     setCurrentId(station.id);
     stopHls();
@@ -196,6 +213,51 @@ export function RadioApp() {
     }
   }
   playRef.current = playStation;
+
+  function scheduleResume() {
+    if (userPauseRef.current || resumeTimer.current != null) return;
+    let tries = 0;
+    const tick = () => {
+      resumeTimer.current = null;
+      if (userPauseRef.current) return;
+      const media = audioRef.current;
+      const id = currentIdRef.current;
+      if (!media || !id || !media.paused) return;
+      tries += 1;
+      void media.play().catch(() => {
+        if (tries < 150 && !userPauseRef.current) {
+          resumeTimer.current = window.setTimeout(tick, 2000);
+        }
+      });
+    };
+    resumeTimer.current = window.setTimeout(tick, 700);
+  }
+
+  useEffect(() => {
+    if (!playing || !current) return;
+    const station = current;
+    let stop = false;
+    const pull = async () => {
+      try {
+        const response = await fetch(`/api/now?url=${encodeURIComponent(station.stream)}`);
+        if (!response.ok || stop || currentIdRef.current !== station.id) return;
+        const data = (await response.json()) as { title?: string | null };
+        const title = (data.title ?? "").replace(/\s+/g, " ").trim();
+        if (!title || title === teletextRef.current) return;
+        teletextRef.current = title;
+        setTeletext(title);
+        publishSession(station, "playing", title);
+      } catch {
+        /* stream has no teletext */
+      }
+    };
+    void pull();
+    const timer = window.setInterval(() => void pull(), 20000);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+    };
+  }, [playing, current]);
 
   function toggleFav(id: string) {
     setFavs((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -308,19 +370,52 @@ export function RadioApp() {
       </div>
 
       <div className="player" id="player">
-        <div
+        <img
           className="player-logo"
-          id="player-logo"
-          style={current ? { background: current.color, color: current.color === "#ffd700" ? "#1a1a1a" : "#fff" } : undefined}
-        >
-          {current ? stationMark(current.name) : "LR"}
-        </div>
+          alt={current ? current.name : "Lietuvos Radijas"}
+          src={current ? artPath(current) : "/api/art?m=LR&c=3a3a3c"}
+        />
+        <audio
+          id="audio"
+          ref={audioRef}
+          preload="none"
+          onPlay={() => {
+            userPauseRef.current = false;
+            dropsRef.current = 0;
+            setPlaying(true);
+            const station = allRef.current.find((item) => item.id === currentIdRef.current);
+            if (station) publishSession(station, "playing", teletextRef.current);
+          }}
+          onPause={() => {
+            setPlaying(false);
+            const station = allRef.current.find((item) => item.id === currentIdRef.current);
+            if (station && "mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
+            if (!userPauseRef.current) scheduleResume();
+          }}
+          onEnded={() => {
+            const station = allRef.current.find((item) => item.id === currentIdRef.current);
+            if (station && !userPauseRef.current) void playRef.current(station, true);
+          }}
+          onError={() => {
+            if (userPauseRef.current) return;
+            const attempt = dropsRef.current + 1;
+            dropsRef.current = attempt;
+            if (attempt > 8) {
+              setProblem("Can't reach this stream");
+              return;
+            }
+            window.setTimeout(() => {
+              const station = allRef.current.find((item) => item.id === currentIdRef.current);
+              if (station && !userPauseRef.current) void playRef.current(station, true);
+            }, 1200 * attempt);
+          }}
+        />
         <div className="player-info">
           <div className="now-playing" id="now-playing">
             {current ? current.name : "Select a station"}
           </div>
-          <div className="station-genre" id="station-genre">
-            {problem ?? (current ? metaLine(current) : "Lithuanian radio")}
+          <div className={teletext ? "station-genre teletext" : "station-genre"} id="station-genre">
+            {problem || teletext || (current ? metaLine(current) : "Lithuanian radio")}
           </div>
         </div>
         <button
@@ -333,23 +428,6 @@ export function RadioApp() {
         >
           {playing ? "❚❚" : "▶"}
         </button>
-        <audio
-          id="audio"
-          ref={audioRef}
-          preload="none"
-          onPlay={() => {
-            setPlaying(true);
-            if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
-          }}
-          onPause={() => {
-            setPlaying(false);
-            if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
-          }}
-          onError={() => {
-            setPlaying(false);
-            setProblem("Can't reach this stream");
-          }}
-        />
       </div>
 
       {sheet ? (
